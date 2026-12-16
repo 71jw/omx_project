@@ -1,0 +1,37 @@
+# 장치 경로·보정값 (PC마다 다름) — .env.example 만 올림
+.env
+.env.bak*
+
+# 녹화 데이터 / 데이터셋 / 대시보드 기록
+data/
+datasets/
+dataset/
+*.mcap
+*.db3
+
+# 학습 결과·모델 (Hugging Face Hub 로 공유)
+outputs/
+act_infer/models/
+act_infer/runs/
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+wandb/
+
+# 영상·큰 파일
+*.mp4
+*.avi
+*.mkv
+cams_check.jpg
+
+# 파이썬 / 에디터
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.vscode/
+.idea/
+.DS_Store
+*.log

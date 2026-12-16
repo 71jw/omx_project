@@ -1,0 +1,147 @@
+# OMX 두 세트(L·R): 원격조작(슬로우 스타트) + 카메라 4대 + Cyclo 2개 + 자동 녹화 + 대시보드
+#   docker compose build      # 처음 한 번 (ROBOTIS 공식 이미지를 받아 위에 변경분을 얹음)
+#   docker compose up -d      # ⚠ 팔로워 2대가 움직임 (리더를 접은 자세로 두기)
+#   docker compose down       # ⚠ 팔로워 힘이 풀림 (팔을 먼저 내려놓기)
+name: omx_team
+
+x-om: &om
+  image: omx-team/open-manipulator:2026-12-04
+  network_mode: host
+  ipc: host
+  privileged: true
+  restart: "no"
+  env_file: .env
+  volumes:
+    - /dev:/dev
+    - /dev/shm:/dev/shm
+
+x-cyclo: &cyclo
+  image: omx-team/cyclo-intelligence:2026-12-04
+  network_mode: host
+  ipc: host
+  privileged: true
+  restart: "no"
+  env_file: .env
+  cap_add: [SYS_NICE]
+  stop_grace_period: 60s
+
+services:
+  zenoh:
+    <<: *om
+    build: ./images/om
+    command: ["ros2 run rmw_zenoh_cpp rmw_zenohd"]
+
+  # USB 허브가 순간 끊기면(전원/케이블) 통신이 죽음 → robot_run.sh가 감지해서 종료 → 자동 재시작(슬로우 스타트)
+  robot_r:
+    <<: *om
+    depends_on: [zenoh]
+    environment: [ROS_DOMAIN_ID=30, "TRACK_SKIP=${R_TRACK_SKIP:-}", "GRIP_HOLD_MAX=${R_GRIP_HOLD_MAX:-}"]
+    stop_signal: SIGINT
+    restart: on-failure
+    command: ["sleep 3; exec /opt/omx/robot_run.sh $${R_LEADER_PORT} $${R_FOLLOWER_PORT} $${R_GRIPPER_OFFSET:-0.0}"]
+
+  robot_l:
+    <<: *om
+    depends_on: [zenoh]
+    environment: [ROS_DOMAIN_ID=31, "TRACK_SKIP=${L_TRACK_SKIP:-}", "GRIP_HOLD_MAX=${L_GRIP_HOLD_MAX:-}"]
+    stop_signal: SIGINT
+    restart: on-failure
+    command: ["sleep 3; exec /opt/omx/robot_run.sh $${L_LEADER_PORT} $${L_FOLLOWER_PORT} $${L_GRIPPER_OFFSET:-0.0}"]
+
+  # 위쪽·손목 카메라가 같은 USB 허브에 있으면 대역폭 때문에 나중에 켜진 쪽이 실패함 → 손목 먼저, 위쪽은 8초 뒤
+  cam_r_top:
+    <<: *om
+    depends_on: [zenoh, cam_r_wrist]
+    environment: [ROS_DOMAIN_ID=30]
+    stop_signal: SIGINT
+    restart: unless-stopped   # 허브가 순간 끊겨 카메라가 종료돼도 자동으로 다시 켬
+    command: ["sleep 8; exec /opt/omx/camera.sh camera1 $${R_CAM_TOP}"]
+
+  cam_r_wrist:
+    <<: *om
+    depends_on: [zenoh]
+    environment: [ROS_DOMAIN_ID=30]
+    stop_signal: SIGINT
+    restart: unless-stopped
+    command: ["sleep 2; exec /opt/omx/camera.sh camera2 $${R_CAM_WRIST}"]
+
+  cam_l_top:
+    <<: *om
+    depends_on: [zenoh, cam_l_wrist]
+    environment: [ROS_DOMAIN_ID=31]
+    stop_signal: SIGINT
+    restart: unless-stopped
+    command: ["sleep 8; exec /opt/omx/camera.sh camera1 $${L_CAM_TOP}"]
+
+  cam_l_wrist:
+    <<: *om
+    depends_on: [zenoh]
+    environment: [ROS_DOMAIN_ID=31]
+    stop_signal: SIGINT
+    restart: unless-stopped
+    command: ["sleep 2; exec /opt/omx/camera.sh camera2 $${L_CAM_WRIST}"]
+
+  dashboard:
+    <<: *om
+    depends_on: [zenoh]
+    command: ["exec /opt/omx/dashboard.sh"]
+    volumes:
+      - /dev:/dev
+      - /dev/shm:/dev/shm
+      - ./data/dashboard_R:/opt/fold_dashboard_v2/data
+      - ./data/dashboard_L:/opt/fold_dashboard_v2/data_B
+
+  cyclo_r:
+    <<: *cyclo
+    build: ./images/cyclo
+    depends_on: [zenoh]
+    command: ["/opt/omx/cyclo.sh"]
+    environment:
+      - SET_NAME=R
+      - ROS_DOMAIN_ID=30
+      - CYCLO_UI_PORT=7080
+      - CYCLO_ROSBRIDGE_PORT=7090
+      - CYCLO_VIDEO_SERVER_PORT=7082
+      - CYCLO_WEB_VIDEO_SERVER_PORT=7085
+      - CYCLO_SUPERVISOR_API_PORT=7100
+    volumes:
+      - /dev:/dev
+      - /dev/shm:/dev/shm
+      - ./data/cyclo_R:/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /etc/localtime:/etc/localtime:ro
+
+  cyclo_l:
+    <<: *cyclo
+    depends_on: [zenoh]
+    command: ["/opt/omx/cyclo.sh"]
+    environment:
+      - SET_NAME=L
+      - ROS_DOMAIN_ID=31
+      - CYCLO_UI_PORT=7180
+      - CYCLO_ROSBRIDGE_PORT=7190
+      - CYCLO_VIDEO_SERVER_PORT=7182
+      - CYCLO_WEB_VIDEO_SERVER_PORT=7185
+      - CYCLO_SUPERVISOR_API_PORT=7200
+    volumes:
+      - /dev:/dev
+      - /dev/shm:/dev/shm
+      - ./data/cyclo_L:/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /etc/localtime:/etc/localtime:ro
+
+  autorec_r:
+    <<: *cyclo
+    depends_on: [cyclo_r]
+    entrypoint: ["/bin/bash", "-c"]
+    command: ["/opt/omx/autorec.sh"]
+    environment: [SET_NAME=R, ROS_DOMAIN_ID=30, AUTOREC_PORT=8190]
+    volumes: ["/dev/shm:/dev/shm", "./data/cyclo_R:/workspace:ro"]   # read-only: count/discard real episodes
+
+  autorec_l:
+    <<: *cyclo
+    depends_on: [cyclo_l]
+    entrypoint: ["/bin/bash", "-c"]
+    command: ["/opt/omx/autorec.sh"]
+    environment: [SET_NAME=L, ROS_DOMAIN_ID=31, AUTOREC_PORT=8191]
+    volumes: ["/dev/shm:/dev/shm", "./data/cyclo_L:/workspace:ro"]
